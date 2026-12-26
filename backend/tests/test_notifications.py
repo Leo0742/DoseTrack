@@ -165,3 +165,22 @@ def test_weight_history_does_not_modify_treatment(owner_client):
     after = owner_client.get("/api/treatment").json()
     assert after["target_mg"] == before["target_mg"]
     assert after["daily_planned_mg"] == before["daily_planned_mg"]
+
+
+def test_revoke_cancels_pending_event(db, owner, owner_client):
+    from app.services.notifications import can_receive_event
+
+    doctor = User(email="doc@example.test", username="doc", role="DOCTOR", password_hash="unused")
+    db.add(doctor)
+    db.flush()
+    access = DoctorAccess(patient_id=owner.id, doctor_id=doctor.id)
+    db.add(access)
+    db.commit()
+    queue_doctor_event(db, owner.id, "dose_taken", "scheduled_intake", "slot", "1", {})
+    db.commit()
+    event = db.query(Notification).one()
+    assert can_receive_event(db, event)
+    assert owner_client.delete(f"/api/doctor/access/{access.id}").is_success
+    db.refresh(event)
+    assert event.status == "CANCELLED"
+    assert not can_receive_event(db, event)

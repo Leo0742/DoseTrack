@@ -137,3 +137,24 @@ def test_forecast_reacts_to_regimen_target_partial_day_and_pause(db, owner):
     paused = estimate_completion(db, treatment, start)
     assert paused["estimated_date"] is None
     assert paused["estimated_days"] is None
+
+
+def test_backdate_intake_without_inventing_time(db, owner, owner_client):
+    from app.api.treatment import local_today
+
+    treatment = make_treatment(db, owner)
+    yesterday = local_today(treatment) - timedelta(days=1)
+    treatment.start_date = yesterday
+    make_regimen(db, treatment, owner, yesterday)
+    url = f"/api/history?start={yesterday}&end={yesterday}"
+    row = owner_client.get(url).json()[0]
+    target = f"/api/intakes/{row['id']}"
+    assert owner_client.put(target, json={"status": "SKIPPED"}).is_success
+    for _ in range(2):
+        result = owner_client.put(target, json={"status": "TAKEN", "deliberate_edit": True})
+        assert result.json()["date"] == yesterday.isoformat()
+        assert result.json()["taken_at"] is None
+    assert owner_client.get(url).json()[0]["status"] == "TAKEN"
+    today = owner_client.get("/api/today").json()
+    assert today["treatment"]["cumulative_mg"] == 16
+    assert all(slot["status"] == "PENDING" for slot in today["intakes"])

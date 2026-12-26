@@ -63,6 +63,19 @@ def telegram_connection(db: Session, user_id: str) -> TelegramConnection | None:
     )
 
 
+def can_receive_event(db: Session, event: Notification) -> bool:
+    patient = event.payload.get("patient_id")
+    if not patient:
+        return event.event_type.startswith("dose_reminder")
+    return db.scalar(
+        select(DoctorAccess.id).where(
+            DoctorAccess.patient_id == patient,
+            DoctorAccess.doctor_id == event.recipient_id,
+            DoctorAccess.revoked_at.is_(None),
+        )
+    ) is not None
+
+
 def queue_doctor_event(
     db: Session,
     patient_id: str,

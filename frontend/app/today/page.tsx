@@ -1,9 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "framer-motion";
-import { CalendarClock, CalendarDays, Check, Clock3, Hourglass, SkipForward } from "lucide-react";
+import { CalendarClock, CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, Hourglass, SkipForward } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
 import { ProgressRing } from "@/components/progress-ring";
 import { api, ApiError } from "@/lib/api";
@@ -41,15 +41,32 @@ type Today = {
   intakes: Intake[];
 };
 
+function shiftDay(iso: string, delta: number) {
+  const day = new Date(iso + "T00:00:00Z");
+  day.setUTCDate(day.getUTCDate() + delta);
+  return day.toISOString().slice(0, 10);
+}
+
 export default function TodayPage() {
   const qc = useQueryClient();
   const { tr, dateLocale, statusLabel } = useLanguage();
   const fmt = new Intl.NumberFormat(dateLocale, { maximumFractionDigits: 1 });
   const [doseFeedback,setDoseFeedback]=useState<number|null>(null);
   const today = useQuery({ queryKey: ["today"], queryFn: () => api<Today>("/api/today") });
+  const [selected, setSelected] = useState<string | null>(null);
+  const current = today.data?.date;
+  const day = selected ?? current;
+  const history = useQuery({
+    queryKey: ["day", selected],
+    queryFn: () => api<Intake[]>(`/api/history?start=${selected}&end=${selected}`),
+    enabled: !!selected,
+  });
+  const rows = selected ? history.data : today.data?.intakes;
+  const date = day ? new Date(day + "T12:00:00") : null;
+  const isYesterday = current && selected === shiftDay(current, -1);
   const resolve = useMutation({
-    mutationFn: ({id, status}: {id: string; status: "TAKEN" | "SKIPPED"}) =>
-      api<Intake>(`/api/intakes/${id}`, { method: "PUT", body: JSON.stringify({ status }) }),
+    mutationFn: ({id, status, deliberate_edit}: {id: string; deliberate_edit?: boolean; status: "TAKEN" | "SKIPPED"}) =>
+      api<Intake>(`/api/intakes/${id}`, { method: "PUT", body: JSON.stringify({ status, deliberate_edit }) }),
     onSuccess: async (result,variables) => {
       if(variables.status==="TAKEN"){
         setDoseFeedback(result.actual_dose_mg??result.planned_dose_mg);
@@ -57,22 +74,58 @@ export default function TodayPage() {
       }
       await Promise.all([
         qc.invalidateQueries({ queryKey: ["today"] }),
+        qc.invalidateQueries({ queryKey: ["day", result.date] }),
+        qc.invalidateQueries({ queryKey: ["treatment"] }),
         qc.invalidateQueries({ queryKey: ["progress"] })
       ]);
     }
   });
+
+  function showDay(next: string) {
+    setDoseFeedback(null);
+    resolve.reset();
+    setSelected(next === current ? null : next);
+  }
+
+  useEffect(() => {
+    function onShow(event: PageTransitionEvent) {
+      if (event.persisted) {
+        setSelected(null);
+        setDoseFeedback(null);
+        void qc.invalidateQueries({ queryKey: ["today"] });
+      }
+    }
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, [qc]);
 
   const notConfigured = today.error instanceof ApiError && today.error.status === 404;
 
   return (
     <AppShell>
       <div className="page stack" style={{gap:20}}>
-        <header className="page-head">
-          <div>
-            <div className="eyebrow">{tr("Сегодня", "Today")}</div>
-            <h1>{today.data ? new Date(`${today.data.date}T12:00:00`).toLocaleDateString(dateLocale,{weekday:"long", month:"long", day:"numeric"}) : tr("Ваше лечение", "Your treatment")}</h1>
-          </div>
-        </header>
+        {date && current && day && today.data ? (
+          <header className="dose-day">
+            <button className="btn secondary" aria-label={tr("Предыдущий день", "Previous day")}
+              disabled={resolve.isPending || day <= today.data.treatment.start_date}
+              onClick={() => showDay(shiftDay(day, -1))}><ChevronLeft /></button>
+            <div aria-live="polite">
+              <div className="eyebrow">
+                {!selected ? tr("Сегодня · ", "Today · ") : isYesterday ? tr("Вчера · ", "Yesterday · ") : ""}
+                {date.toLocaleDateString(dateLocale, {weekday:"long"})}
+              </div>
+              <h1><time dateTime={day}>{date.toLocaleDateString(dateLocale, {
+                day: "numeric", month: "long", year: day.slice(0,4) !== current.slice(0,4) ? "numeric" : undefined,
+              })}</time></h1>
+            </div>
+            <button className="btn secondary" aria-label={tr("Следующий день", "Next day")}
+              disabled={resolve.isPending || day >= current}
+              onClick={() => showDay(shiftDay(day, 1))}><ChevronRight /></button>
+            {selected && <button className="dose-return" disabled={resolve.isPending} onClick={() => showDay(current)}>
+              {tr("Вернуться к сегодняшнему дню", "Back to today")}
+            </button>}
+          </header>
+        ) : <h1>{tr("Ваше лечение", "Your treatment")}</h1>}
 
         {today.isLoading && <div className="skeleton" style={{height:250}}/>}
         {notConfigured && (
@@ -98,12 +151,14 @@ export default function TodayPage() {
             </motion.section>
 
             <section>
-              <div className="row between responsive-between" style={{marginBottom:10}}><h2>{tr("Назначенная схема на сегодня", "Today's prescribed schedule")}</h2><span className="muted small tabular">{fmt.format(today.data.treatment.daily_planned_mg)} mg {tr("по плану", "planned")}</span></div>
+              <div className="row between responsive-between" style={{marginBottom:10}}><h2>{selected ? tr("Схема на выбранный день", "Selected day’s schedule") : tr("Назначенная схема на сегодня", "Today's prescribed schedule")}</h2><span className="muted small tabular">{rows && <>{fmt.format(rows.reduce((sum, row) => sum + row.planned_dose_mg, 0))} mg {tr("по плану", "planned")}</>}</span></div>
               <div className="card intake-list">
-                {today.data.intakes.length === 0 && <div className="empty">{tr("На сегодня приёмов не запланировано.", "No doses are scheduled for today.")}</div>}
-                {today.data.intakes.map(intake => {
-                  const busy = resolve.isPending && resolve.variables?.id === intake.id;
-                  const overdue = isOverdue(intake.status, intake.date, intake.planned_time, new Date());
+                {selected && history.isLoading && <div className="skeleton" style={{height:180}} />}
+                {selected && history.error && <div className="error" role="alert">{tr("Не удалось загрузить день.", "Could not load this day.")}</div>}
+                {rows?.length === 0 && <div className="empty">{tr("На этот день приёмов не запланировано.", "No doses are scheduled for this day.")}</div>}
+                {rows?.map(intake => {
+                  const busy = resolve.isPending;
+                  const overdue = !selected && isOverdue(intake.status, intake.date, intake.planned_time, new Date());
                   return (
                     <motion.div layout className="intake-row" key={intake.id}>
                       <div>
@@ -112,15 +167,21 @@ export default function TodayPage() {
                           <span>{intake.slot_key === "morning" ? tr("Утро", "Morning") : intake.slot_key === "evening" ? tr("Вечер", "Evening") : intake.label}</span>
                           <span className="tabular">{fmt.format(intake.planned_dose_mg)} mg</span>
                         </div>
-                        <div className="row muted small" style={{marginTop:7}}><Clock3 size={14}/><span>{intake.planned_time.slice(0,5)}</span><span>·</span><span>{overdue ? tr("Просрочено", "Overdue") : statusLabel(intake.status)}</span></div>
+                        <div className="row muted small" style={{marginTop:7}}><Clock3 size={14}/><span>{intake.planned_time.slice(0,5)}</span><span>·</span><span>{overdue ? tr("Просрочено", "Overdue") : selected && intake.status === "PENDING" ? tr("Нет отметки", "Not recorded") : statusLabel(intake.status)}</span></div>
                       </div>
                       {intake.status === "PENDING" ? (
                         <div className="actions">
                           <button className="btn" disabled={busy} onClick={()=>resolve.mutate({id:intake.id,status:"TAKEN"})}><Check size={17} style={{verticalAlign:"-3px",marginRight:6}}/>{tr("Принял", "Taken")}</button>
                           <button className="btn secondary" disabled={busy} onClick={()=>resolve.mutate({id:intake.id,status:"SKIPPED"})}><SkipForward size={17} style={{verticalAlign:"-3px",marginRight:6}}/>{tr("Пропустить", "Skip")}</button>
                         </div>
+                      ) : intake.status === "SKIPPED" ? (
+                        <button className="btn secondary" disabled={busy} onClick={() => {
+                          if (window.confirm(tr("Заменить пропуск на «Принято»?", "Change skipped dose to taken?"))) {
+                            resolve.mutate({id:intake.id, status:"TAKEN", deliberate_edit:true});
+                          }
+                        }}>{tr("Отметить как принятый", "Mark as taken")}</button>
                       ) : (
-                        <a className="btn secondary" href="/calendar">{tr("Открыть день", "View day")}</a>
+                        <a className="btn secondary" href={`/calendar?date=${day}`}>{tr("Открыть день", "View day")}</a>
                       )}
                     </motion.div>
                   );

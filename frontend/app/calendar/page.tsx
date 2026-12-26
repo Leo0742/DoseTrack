@@ -2,7 +2,7 @@
 
 // Calendar page.
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { AppShell } from "@/components/app-shell";
@@ -19,6 +19,16 @@ export default function CalendarPage(){
   const {tr,dateLocale,statusLabel}=useLanguage();
   const [cursor,setCursor]=useState(()=>new Date());
   const [selected,setSelected]=useState<string|null>(null);
+  useEffect(() => {
+    const day = new URLSearchParams(window.location.search).get("date");
+    if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
+      const date = new Date(day + "T12:00:00");
+      if (Number.isFinite(date.getTime())) {
+        setCursor(date);
+        setSelected(day);
+      }
+    }
+  }, []);
   const progress=useQuery({queryKey:["progress"],queryFn:()=>api<Progress>("/api/progress")});
   const history=useQuery({queryKey:["day",selected],queryFn:()=>api<Intake[]>(`/api/history?start=${selected}&end=${selected}`),enabled:!!selected});
   const first=new Date(cursor.getFullYear(),cursor.getMonth(),1);

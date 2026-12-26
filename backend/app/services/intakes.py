@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from sqlalchemy import delete, func, select
@@ -263,6 +264,7 @@ def resolve_intake(
         "taken_at": intake.taken_at.isoformat() if intake.taken_at else None,
     }
     now = datetime.now(UTC)
+    treatment = db.get(Treatment, intake.treatment_id)
     intake.status = status
     intake.resolved_at = now
     intake.resolved_by = actor.id
@@ -271,14 +273,15 @@ def resolve_intake(
         if actual < 0:
             raise HTTPException(status_code=422, detail="Dose cannot be negative")
         intake.actual_dose_mg = actual
-        intake.taken_at = occurred_at or now
+        # A retrospective mark confirms the scheduled day, not the exact time.
+        today = now.astimezone(ZoneInfo(treatment.timezone)).date() if treatment else None
+        intake.taken_at = occurred_at or (now if intake.scheduled_date == today else None)
         intake.skipped_reason = None
     else:
         intake.actual_dose_mg = None
         intake.taken_at = None
         intake.skipped_reason = reason[:250] if reason else None
     db.flush()
-    treatment = db.get(Treatment, intake.treatment_id)
     audit(
         db,
         actor,

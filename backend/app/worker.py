@@ -18,7 +18,12 @@ from app.models import (
     UserPreference,
 )
 from app.services.intakes import ensure_intakes_for_date
-from app.services.notifications import due_notifications, queue_notification, telegram_connection
+from app.services.notifications import (
+    can_receive_event,
+    due_notifications,
+    queue_notification,
+    telegram_connection,
+)
 from app.services.storage import private_path
 from app.telegram_bot import router as telegram_router
 
@@ -83,6 +88,10 @@ def queue_reminders() -> None:
 async def send_pending(bot: Bot) -> None:
     with SessionLocal() as db:
         for notification in due_notifications(db):
+            if not can_receive_event(db, notification):
+                notification.status = "CANCELLED"
+                db.commit()
+                continue
             connection = telegram_connection(db, notification.recipient_id)
             if not connection:
                 notification.status = "FAILED"
@@ -177,8 +186,9 @@ async def send_pending(bot: Bot) -> None:
                         direct_file = (str(private_path(photo.storage_id)), "photo")
             else:
                 event = notification.event_type.replace("_", " ").title()
+                event_date = payload.get("date", "")
                 text = (
-                    f"{event}\n{payload.get('label', '')} {payload.get('dose_mg', '')} mg".strip()
+                    f"{event} {event_date}\n{payload.get('label', '')} {payload.get('dose_mg', '')} mg".strip()
                 )
             try:
                 notification.status = "SENDING"
@@ -186,7 +196,7 @@ async def send_pending(bot: Bot) -> None:
                 await bot.send_message(
                     int(connection.telegram_chat_id), text, reply_markup=keyboard
                 )
-                if direct_file:
+                if direct_file and can_receive_event(db, notification):
                     path, kind = direct_file
                     if kind == "photo":
                         await bot.send_photo(int(connection.telegram_chat_id), FSInputFile(path))

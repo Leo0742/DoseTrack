@@ -29,6 +29,7 @@ from app.models import (
     WeightRecord,
 )
 from app.services.audit import audit
+from app.services.notifications import can_receive_event
 
 router = APIRouter(tags=["access"])
 settings = get_settings()
@@ -184,6 +185,14 @@ def revoke_doctor(
     if not access or access.patient_id != user.id:
         raise HTTPException(status_code=404, detail="Doctor access not found")
     access.revoked_at = datetime.now(UTC)
+    for event in db.scalars(
+        select(Notification).where(
+            Notification.recipient_id == access.doctor_id,
+            Notification.status == "PENDING",
+        )
+    ):
+        if event.payload.get("patient_id") == access.patient_id:
+            event.status = "CANCELLED"
     audit(db, user, "doctor_access_revoked", "doctor_access", access.id)
     db.commit()
     return {"ok": True}
@@ -300,6 +309,7 @@ def notifications(user: User = Depends(current_user), db: Session = Depends(get_
             "payload": row.payload,
         }
         for row in rows
+        if can_receive_event(db, row)
     ]
 
 
